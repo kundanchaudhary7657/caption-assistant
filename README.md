@@ -1,22 +1,65 @@
 ﻿# Caption Assistant 1.3.7 for Windows
 
-## Updating from 1.2 or 1.1
+## Set up a new Windows computer
 
-Close the old overlay and run the new installer. In chrome://extensions reload Caption Assistant, approve the scripting permission if prompted and confirm extension version 1.3.4 (unchanged in desktop 1.3.7). If it still shows an older build, disable the old copy and load the new resources/extension folder as described below. Refresh Meet and the saved ChatGPT tab after saving drafts. Use both updated components. Version 1.1 only inserted drafts.
+The repository contains the source code. Build the installer once on each new computer, or copy a trusted installer you already built and skip to [Install and connect Chrome](#install-and-connect-chrome). After installation, use the desktop shortcut.
 
-## Install once
+### Prerequisites
 
-1. Close the old app. Double-click **release\\Caption Assistant Setup.exe**. This unsigned x64 installer creates desktop and Start menu shortcuts for the current Windows user. No Node.js or terminal is needed.
-2. At the welcome prompt, click **Show folder**. Explorer highlights the bundled **extension** folder. Open it and copy its address from the Explorer address bar.
-3. In Chrome 130 or newer open **chrome://extensions**. If you already use the old pairing-based extension, disable that copy. Enable **Developer mode**, click **Load unpacked**, paste the folder address and select that folder. Use one Chrome profile. Chrome requires your authorization. A managed browser may restrict unpacked extensions or native messaging.
-4. Refresh existing Meet and ChatGPT tabs after saving any drafts. Leave the extension installed and enabled. No pairing, API key, popup or connection button is required. If you missed the prompt, right-click the desktop shortcut, choose **Open file location** and look under **resources\\extension** beside the installed executable.
+- Windows x64 and [Google Chrome](https://www.google.com/chrome/) 130 or newer.
+- [Git for Windows](https://git-scm.com/downloads/win) and [Node.js](https://nodejs.org/) 24 or newer with npm for building from source.
+- [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48) or newer with the Windows .NET Framework compiler. The build uses `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`.
+- SwiftBridge Mentor for streaming answers into its **Answer Document**.
 
-## Every day
+### Clone, build and launch the installer
 
-Double-click **Caption Assistant**. Open Google Meet and turn on captions (CC). The window stays on top. Drag the header, resize the edges, scroll up to read and scroll back down to follow. Alt+F4 closes the overlay. Its receiver runs while the app is open.
+Open PowerShell in the folder where you want to keep the project. Run these commands in order. If a command fails, fix the error before continuing.
+
+```powershell
+git clone https://github.com/kundanchaudhary7657/caption-assistant.git
+cd caption-assistant
+npm.cmd ci
+npm.cmd run package
+& ".\release\Caption Assistant Setup.exe"
+```
+
+If you already cloned the repository, open PowerShell inside `caption-assistant` and start with `npm.cmd ci`. The package command builds the desktop app, Windows helpers and Chrome extension. The last command opens the unsigned installer and creates desktop and Start menu shortcuts for your Windows account.
+
+### Install and connect Chrome
+
+1. If you copied the installer from another computer, double-click **Caption Assistant Setup.exe**. Once installed, open **Caption Assistant**.
+2. At the welcome prompt, click **Show folder** and open the highlighted **extension** folder. If you missed the prompt, right-click the desktop shortcut, choose **Open file location**, then open `resources\extension` beside the executable.
+3. In the Chrome profile you use for Meet and ChatGPT, open `chrome://extensions`. Enable **Developer mode**, click **Load unpacked** and select that **extension** folder.
+4. Alternatively, select the generated `extension` folder at the root of your clone. Keep that folder in place while Chrome uses it. Enable only one copy of Caption Assistant in one profile.
+5. Save any drafts and refresh open Meet and ChatGPT tabs. No API key or pairing code is required. Managed browsers may restrict unpacked extensions or native messaging.
+
+## Daily use
+
+1. Start **Caption Assistant** from the desktop shortcut and leave it running.
+2. Open Google Meet and enable captions (**CC**). Check that the overlay shows **LIVE** when someone speaks.
+3. Sign in to ChatGPT in the same Chrome profile and open your saved conversation with your initial prompt, résumé and job description. Leave the composer empty.
+4. For answer streaming, open SwiftBridge Mentor and its **Answer Document**.
+5. Click **Send to ChatGPT**. Choose a conversation if prompted. Each new answer replaces the previous synchronized answer as soon as its first words arrive.
+
+Drag the overlay header to move it. Scroll up to read earlier captions and back down to follow live speech. **Alt+F4** closes the overlay and its local receiver.
+
+## Update an existing installation
+
+Close Caption Assistant. Open PowerShell inside your existing `caption-assistant` clone and run these commands in order.
+
+```powershell
+git pull --ff-only
+npm.cmd ci
+npm.cmd run package
+& ".\release\Caption Assistant Setup.exe"
+```
+
+Reopen Caption Assistant. In `chrome://extensions`, reload Caption Assistant and approve any requested scripting permission. Desktop 1.3.7 uses extension 1.3.4. If upgrading from 1.1 or 1.2 and Chrome still shows an older extension, disable the old copy and load the installed folder as described above. Save drafts and refresh Meet and ChatGPT.
+
+## Toolbar and connection status
 
 - **Copy** copies the selected session including the current live line and speaker names. Live view renders the newest 150 segments.
-- **Send to ChatGPT** submits the prompt and all unsent captions for the selected session, including speaker names. The first send includes the conversation so far. Later sends include new lines and continuations since the last confirmed submission. A revised caption is marked as a correction. Progress survives restarts and follows the Meet session even if you change ChatGPT tabs. If the message limit is reached, use Send again for the remaining captions to an existing saved conversation in the same Chrome profile. When multiple saved chats are open, choose once. A single chat is selected automatically. The chosen tab and path stay selected while valid in that browser session. Close the selected tab to change destinations. No chat is created. A new matching user turn confirms submission in the page, not server acceptance or answer completion. Drafts and busy conversations are protected. If submission is uncertain, inspect the thread before retrying. Only Copy writes to the clipboard.
+- **Send to ChatGPT** submits the prompt and all unsent captions for the selected session, including speaker names. The first send includes the conversation so far. Later sends include new lines and continuations since the last confirmed submission. A revised caption is marked as a correction. Progress survives restarts and follows the Meet session even if you change ChatGPT tabs. If the message limit is reached, use Send again for the remaining captions. When multiple saved chats are open, choose once. A single chat is selected automatically. The chosen tab and path stay selected while valid in that browser session. Close the selected tab to change destinations. No chat is created. A new matching user turn confirms submission in the page, not server acceptance or answer completion. Drafts and busy conversations are protected. If submission is uncertain, inspect the thread before retrying. Only Copy writes to the clipboard.
 - **History** shows full sessions by date and time. Choose a session to review it or select text and press Ctrl+C. Back returns to live captions. Separate Meet tabs and page reloads create separate sessions.
 
 LIVE indicates recognized captions, WAITING indicates a connected browser without an active caption row, CONNECTING means the receiver is listening without an authenticated extension, and OFFLINE means the receiver is unavailable. For persistent OFFLINE, check Chrome extensions, refresh the tabs and reopen the app. Load the installed copy if an earlier unpacked version is still active. Avoid running multiple copies in different profiles.
