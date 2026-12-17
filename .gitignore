@@ -1,0 +1,13 @@
+﻿node_modules/
+dist/
+release/
+extension/
+*.log
+
+/*.exe
+/live-*.csv
+*.sqlite*
+*.db*
+.env
+.env.*
+*.checkpoint

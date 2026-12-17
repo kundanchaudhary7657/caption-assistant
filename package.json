@@ -1,0 +1,80 @@
+{
+  "name": "caption-assistant",
+  "version": "1.3.7",
+  "description": "Local Meet caption overlay",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "diagnostics": "tsc && node scripts/build.mjs --diagnostics",
+    "health": "powershell.exe -NoProfile -Command \"Invoke-RestMethod http://127.0.0.1:37641/health | Format-List\"",
+    "test:packaged": "node tests/packaged.cjs",
+    "build": "tsc && node scripts/build.mjs",
+    "extension": "node scripts/build.mjs --extension",
+    "start": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron .",
+    "smoke": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron tests/smoke.cjs",
+    "test": "tsx --test tests/*.test.ts",
+    "package": "npm run build && node -p \"require('electron')\" && electron-builder --win nsis --x64"
+  },
+  "keywords": [],
+  "author": "Caption Assistant",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0",
+    "playwright-core": "^1.66.0",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "build": {
+    "appId": "local.captions.assistant",
+    "productName": "Caption Assistant",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**"
+    ],
+    "electronDist": "node_modules/electron/dist",
+    "extraResources": [
+      {
+        "from": "AnswerWriter.exe",
+        "to": "AnswerWriter.exe"
+      },
+      {
+        "from": "extension",
+        "to": "extension"
+      },
+      {
+        "from": "Bridge.exe",
+        "to": "Bridge.exe"
+      }
+    ],
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "include": "scripts/uninstall.nsh",
+      "artifactName": "Caption Assistant Setup.exe"
+    },
+    "win": {
+      "signAndEditExecutable": false
+    }
+  },
+  "overrides": {
+    "tar": "8.0.2"
+  }
+}

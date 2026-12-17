@@ -1,0 +1,20 @@
+﻿{
+  "manifest_version": 3,
+  "name": "Caption Assistant",
+  "version": "1.3.4",
+  "minimum_chrome_version": "130",
+  "permissions": [
+    "scripting",
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "unlimitedStorage"
+  ],
+  "host_permissions": ["https://meet.google.com/*", "https://chatgpt.com/*"],
+  "background": { "service_worker": "background.js" },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz7VCRjU0WhTP3B9SPFoZtrtjUabAh9T2AmdliDUZ6+z2clO8p8iyBoZllV24CY/jKR28ot2P53zBXt+gfShzyQp/hi8/HHCBKhCUm4+c4eFcWv1h+kmlH00/TFvkjCd+POoorQzZ1GRp9gkh0UX7JwnIyQcysgUuoqPLAsSGcz8agZBiQCDgL4oWlVIwUohvjFWGOgjo/v9Zfdcg+sHI65hMVXEAtXS7dDLPzKC+v8aH7cbuWhw0aqnGc6PzC3IlFaOy8oMTTHxxOsdgRkeQsLD1/6VqnrYPKZHEJKK1CdiyEgJiOS7Rqopz2574QCJJMuzEKCZznjIx9+oAT1qNDwIDAQAB",
+  "content_scripts": [
+    { "matches": ["https://meet.google.com/*"], "js": ["meet-capture.js"] },
+    { "matches": ["https://chatgpt.com/*"], "js": ["chatgpt-integration.js"] }
+  ]
+}
