@@ -1,14 +1,20 @@
-﻿import { observeSubmission } from "./answer-observer";
+﻿import {
+  observeSubmission,
+  userNodes,
+  turnTexts,
+  rendered,
+} from "./answer-observer";
+let activeRequest = "";
 let disconnectAnswer: (() => void) | undefined;
 import { debug } from "../../../packages/shared/connection";
-import { send } from "../../../packages/shared/protocol";
+import { send, turnProof } from "../../../packages/shared/protocol";
 import { conversation } from "../targets";
 export { conversation };
 const normalize = (s: string) => s.replace(/\s+/g, " ").trim();
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const visible = (e: HTMLElement) =>
   !e.closest('[hidden],[aria-hidden="true"],[inert]') &&
-  window.getComputedStyle(e).display !== "none" &&
+  rendered(e) &&
   window.getComputedStyle(e).visibility !== "hidden";
 const find = (selector: string, root: ParentNode = document) =>
   Array.from(root.querySelectorAll<HTMLElement>(selector)).find(visible);
@@ -27,7 +33,7 @@ function activePath() {
   if (direct) return direct;
   // An alternate workspace route needs both an existing thread and a selected chat link.
   if (
-    !userTurns().length ||
+    !userNodes(document).length ||
     location.origin !== "https://chatgpt.com" ||
     /^\/(share|auth)\//.test(location.pathname)
   )
@@ -190,6 +196,7 @@ export async function submit(
     if (
       activePath() !== path ||
       busy() ||
+      !visible(el) ||
       composer() !== el ||
       normalize(read(el)) !== text ||
       sendButton(el) !== button
@@ -214,6 +221,7 @@ export async function submit(
         return { sent: true, generating: busy() };
       }
     } while (Date.now() < end);
+    record?.("dom.match_missing");
     capture?.stop();
     return { error: "Submission unconfirmed. Check chat before retrying" };
   } finally {
@@ -245,6 +253,113 @@ async function relay(packet: object) {
     return false;
   }
 }
+let relayVersion = 0;
+async function forward(packet: {
+  kind: string;
+  id: string;
+  seq: number;
+  response: string;
+  text: string;
+}) {
+  const version = ++relayVersion;
+  for (
+    let i = 0;
+    i < 6 &&
+    activeRequest === packet.id &&
+    version === relayVersion &&
+    liveContext();
+    i++
+  ) {
+    if (await relay(packet)) return;
+    await delay(Math.min(4000, 200 * 2 ** i));
+  }
+  if (activeRequest === packet.id && version === relayVersion)
+    void relay({
+      kind: "trace",
+      id: packet.id,
+      stage: "dom.relay_rejected",
+      value: packet.seq,
+    });
+}
+// Reattach only to the exact verified turn in the original conversation. Never resubmit.
+async function resumeAnswer(info: {
+  id: string;
+  seq: number;
+  proof: string;
+  prefix?: { length: number; hash: string };
+}) {
+  if (activeRequest === info.id) return { active: true };
+  const path = activePath();
+  if (!path || pending || activeRequest) return { active: false };
+  for (let i = 0; i < 20; i++) {
+    if (activeRequest || pending || activePath() !== path || !liveContext())
+      return { active: false };
+    const user = userNodes(document).at(-1);
+    if (user)
+      for (const input of new Set(turnTexts(user))) {
+        if ((await turnProof(info.id, path, input)) !== info.proof) continue;
+        if (
+          activeRequest ||
+          pending ||
+          !user.isConnected ||
+          userNodes(document).at(-1) !== user ||
+          activePath() !== path
+        )
+          return { active: false };
+        activeRequest = info.id;
+        let checked = !info.prefix;
+        let serial = Promise.resolve();
+        const capture = observeSubmission(
+          document,
+          info.id,
+          input,
+          () =>
+            liveContext() && activePath() === path && activeRequest === info.id,
+          (s) => {
+            serial = serial
+              .then(async () => {
+                if (!checked && info.prefix) {
+                  if (s.text.length < info.prefix.length) return;
+                  const digest = await crypto.subtle.digest(
+                    "SHA-256",
+                    new TextEncoder().encode(
+                      s.text.slice(0, info.prefix.length),
+                    ),
+                  );
+                  if (
+                    Array.from(new Uint8Array(digest), (n) =>
+                      n.toString(16).padStart(2, "0"),
+                    ).join("") !== info.prefix.hash
+                  )
+                    return;
+                  checked = true;
+                  if (s.text.length === info.prefix.length) return;
+                }
+                if (activeRequest === info.id)
+                  await forward({
+                    kind: "answer",
+                    ...s,
+                    response: info.id,
+                    seq: info.seq + s.seq,
+                  });
+              })
+              .catch(() => debug("Resume relay failed"));
+          },
+          (stage, value = 0) => {
+            void relay({ kind: "trace", stage, value, id: info.id });
+          },
+          user,
+          () => {
+            if (activeRequest === info.id) activeRequest = "";
+          },
+        );
+        disconnectAnswer = capture.stop;
+        return { active: true };
+      }
+    await delay(250);
+  }
+  return { active: false };
+}
 const scope = globalThis as typeof globalThis & {
   captionSenderV133?: typeof chrome.runtime;
 };
@@ -256,6 +371,14 @@ if (
 ) {
   scope.captionSenderV133 = chrome.runtime;
   chrome.runtime.onMessage.addListener((m, _, reply) => {
+    if (m.kind === "resume-answer") {
+      void resumeAnswer(m)
+        .then(reply)
+        .catch(() => {
+          if (liveContext()) reply({ active: false });
+        });
+      return true;
+    }
     if (m.kind === "probe") {
       reply({ version: 5, path: activePath(), route: location.pathname });
       return;
@@ -273,20 +396,23 @@ if (
     submit(
       m.message,
       m.path,
-      8000,
+      20000,
       () => {
         disconnectAnswer?.();
+        activeRequest = m.id;
         const capture = observeSubmission(
           document,
           m.id,
           m.message,
           () => liveContext() && activePath() === m.path,
           (snapshot) => {
-            void relay({ kind: "answer", ...snapshot }).then((ok) => {
-              if (!ok && liveContext()) log("dom.relay_rejected");
-            });
+            void forward({ kind: "answer", ...snapshot, response: m.id });
           },
           log,
+          undefined,
+          () => {
+            if (activeRequest === m.id) activeRequest = "";
+          },
         );
         disconnectAnswer = capture.stop;
         return capture;

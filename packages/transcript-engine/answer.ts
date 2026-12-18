@@ -35,10 +35,20 @@ export function diff(response: string, old: string, next: string): Patch {
     addition: next.slice(start, next.length - end),
   };
 }
+export class TemporaryWriteError extends Error {}
 export class AnswerStream {
   lastSuccessfullyWrittenText = "";
   latest: Snapshot | undefined;
   paused = false;
+  private cancelled = false;
+  private retry?: ReturnType<typeof setTimeout>;
+  get busy() {
+    return this.running || !!this.retry;
+  }
+  cancel() {
+    this.cancelled = true;
+    clearTimeout(this.retry);
+  }
   private running = false;
   private current = "";
   constructor(
@@ -47,6 +57,7 @@ export class AnswerStream {
   ) {}
   accept(snapshot: Snapshot) {
     if (
+      this.cancelled ||
       this.paused ||
       !snapshot.text ||
       (this.latest &&
@@ -56,12 +67,15 @@ export class AnswerStream {
     )
       return;
     this.latest = snapshot;
+    clearTimeout(this.retry);
+    this.retry = undefined;
     if (!this.running) void this.drain();
   }
   private async drain() {
     this.running = true;
     try {
       while (
+        !this.cancelled &&
         this.latest &&
         this.latest.text !== this.lastSuccessfullyWrittenText
       ) {
@@ -76,7 +90,13 @@ export class AnswerStream {
         this.lastSuccessfullyWrittenText = text;
       }
     } catch (err) {
-      this.paused = true;
+      if (this.cancelled) return;
+      this.paused = !(err instanceof TemporaryWriteError);
+      if (!this.paused)
+        this.retry = setTimeout(() => {
+          this.retry = undefined;
+          if (!this.cancelled && !this.running) void this.drain();
+        }, 15000);
       this.report(
         this.current +
           ": " +

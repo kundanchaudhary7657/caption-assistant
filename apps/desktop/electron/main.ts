@@ -6,6 +6,7 @@
   screen,
   dialog,
 } from "electron";
+import { enableTrace, flushTrace } from "./trace";
 import { SwiftBridge } from "./answer-writer";
 import { initialize, welcome } from "./integration";
 import { join } from "node:path";
@@ -22,6 +23,8 @@ else
     .whenReady()
     .then(async () => {
       const file = (name: string) => join(app.getPath("userData"), name);
+      enableTrace(file("answer-trace.json"));
+      app.on("before-quit", flushTrace);
       const db = new History(file("history.sqlite"));
       const key = initialize();
       let bounds = { width: 500, height: 350 };

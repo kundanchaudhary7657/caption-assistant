@@ -45,10 +45,82 @@ chrome.tabs.onUpdated.addListener((tab, change) => {
       .get(tab)
       .then((t) => {
         if (t.url?.startsWith("https://meet.google.com/")) void attach(tab);
+        if (t.url?.startsWith("https://chatgpt.com/")) reconnectPage(tab);
       })
       .catch(() => {});
 });
 let sequence = Promise.resolve();
+// A busy composer or an unverified send must not displace a running answer.
+type Candidate = {
+  id: string;
+  tab: number;
+  snapshot?: ReturnType<typeof answer.parse>;
+};
+let candidate: Candidate | undefined;
+type Recovery = {
+  id: string;
+  tab: number;
+  proof: string;
+  seq: number;
+  prefix?: { length: number; hash: string };
+};
+let resume: Recovery | undefined;
+async function resumeTab(info: Recovery) {
+  if (candidate || resume !== info) return;
+  let tab = await chrome.tabs.get(info.tab).catch(() => undefined);
+  // Chrome can allocate a different tab ID after restart. Only try a unique
+  // saved conversation. The content script still checks path and full turn proof.
+  if (!tab) {
+    const candidates = (
+      await chrome.tabs.query({ url: "https://chatgpt.com/*" })
+    ).filter(
+      (t) => t.id !== undefined && !t.discarded && t.url?.includes("/c/"),
+    );
+    if (candidates.length !== 1 || candidate || resume !== info) return;
+    tab = candidates[0];
+    info.tab = tab.id!;
+  }
+  if (!tab.url?.startsWith("https://chatgpt.com/") || tab.discarded) return;
+  const { tracking, snapshot } = await session.get<{
+    tracking?: { id: string; tab: number };
+    snapshot?: { id: string; seq: number };
+  }>(["tracking", "snapshot"]);
+  if (candidate || resume !== info) return;
+  if (tracking?.id !== info.id || tracking.tab !== info.tab)
+    await session.set({
+      tracking: { id: info.id, tab: info.tab },
+      snapshot: snapshot?.id === info.id ? snapshot : null,
+    });
+  if (candidate || resume !== info) return;
+  const seq =
+    snapshot?.id === info.id ? Math.max(info.seq, snapshot.seq) : info.seq;
+  const ask = () =>
+    chrome.tabs.sendMessage(
+      info.tab,
+      { ...info, seq, kind: "resume-answer" },
+      { frameId: 0 },
+    );
+  let result = await ask().catch(() => null);
+  if (!result) {
+    await chrome.scripting.executeScript({
+      target: { tabId: info.tab },
+      files: ["chatgpt-integration.js"],
+    });
+    if (resume !== info || candidate) return;
+    result = await ask();
+  }
+  write({
+    kind: "trace",
+    id: info.id,
+    stage: result?.active ? "worker.reattached" : "worker.resume_skipped",
+    value: seq,
+  });
+}
+function reconnectPage(tab: number) {
+  const info = resume;
+  if (info && info.tab === tab)
+    void resumeTab(info).catch(() => debug("ChatGPT tab recovery unavailable"));
+}
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (
     m.kind === "trace" &&
@@ -70,8 +142,18 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       write({ kind: "trace", stage, id: m.id, value: m.seq });
     if (packet.success) stage("worker.received");
     if (!packet.success) return;
+    let accepted = false;
     sequence = sequence
       .then(async () => {
+        if (
+          candidate?.id === packet.data.id &&
+          candidate.tab === sender.tab?.id
+        ) {
+          if (!candidate.snapshot || candidate.snapshot.seq < packet.data.seq)
+            candidate.snapshot = packet.data;
+          accepted = true;
+          return;
+        }
         const { tracking, snapshot } = await session.get<{
           tracking?: { id: string; tab: number };
           snapshot?: { seq: number; id: string };
@@ -81,15 +163,18 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
           tracking.tab !== sender.tab?.id ||
           (snapshot?.id === tracking.id && snapshot.seq >= packet.data.seq)
         ) {
+          accepted =
+            tracking?.id === packet.data.id && tracking.tab === sender.tab?.id;
           stage("worker.ignored");
           return;
         }
         await session.set({ snapshot: packet.data });
+        accepted = true;
         write(packet.data);
         stage("worker.forwarded");
       })
       .catch(() => debug("answer relay unavailable"));
-    sequence.then(() => reply(true));
+    sequence.then(() => reply(accepted));
     return true;
   }
   const tab = sender.tab?.id;
@@ -180,9 +265,12 @@ async function connect() {
           (await session.get("snapshot")).snapshot,
         );
         if (cached.success) write(cached.data);
+        resume = m.resume;
+        if (resume) reconnectPage(resume.tab);
         status();
         heartbeat = setInterval(() => {
           status();
+          if (resume && !candidate) reconnectPage(resume.tab);
           void refreshMeet();
         }, 18000);
         const keys = (await local.getKeys()).filter((k) => k.startsWith("q:"));
@@ -193,29 +281,41 @@ async function connect() {
       } else if (m.kind === "ack" && /^q:[a-f0-9-]+:\d+$/.test(m.key))
         await local.remove(m.key);
       else if (send.safeParse(m).success) {
-        write({
-          kind: "result",
-          id: m.id,
-          ...(await deliver(m, () => {
-            write({
-              kind: "trace",
-              id: m.id,
-              stage: "worker.selected",
-              value: 1,
-            });
-            write({ kind: "sending", id: m.id });
-          })),
+        const result = await deliver(m, (tab) => {
+          candidate = { id: m.id, tab };
+          write({
+            kind: "trace",
+            id: m.id,
+            stage: "worker.selected",
+            value: 1,
+          });
+          write({ kind: "sending", id: m.id });
         });
-        const cached = answer.safeParse(
-          (await session.get("snapshot")).snapshot,
-        );
-        if (cached.success && cached.data.id === m.id) write(cached.data);
+        const commit = sequence.then(async () => {
+          const next = candidate?.id === m.id ? candidate : undefined;
+          if (next) candidate = undefined;
+          if (result.sent && next) {
+            resume = result.recovery
+              ? { ...result.recovery, id: m.id, seq: 0 }
+              : undefined;
+            await session.set({
+              tracking: { id: m.id, tab: next.tab },
+              snapshot: next.snapshot ?? null,
+            });
+          }
+          write({ kind: "result", id: m.id, ...result });
+          if (result.sent && next?.snapshot) write(next.snapshot);
+        });
+        sequence = commit.catch(() => debug("answer activation failed"));
+        await commit;
       }
     } catch {
       ws.close();
     }
   };
 }
+chrome.runtime.onInstalled?.addListener(connect);
+chrome.runtime.onStartup?.addListener(connect);
 chrome.alarms.create("wake", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connect);
 async function attach(tab: number) {

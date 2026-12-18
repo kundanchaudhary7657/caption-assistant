@@ -15,7 +15,7 @@ app
       "https",
       () =>
         new Response(
-          '<form><div contenteditable="true" id="prompt-textarea" class="ProseMirror"><p><br></p></div><button disabled type="button" data-testid="send-button">Send</button></form>',
+          '<section style="display:none"><form><div contenteditable="true" class="ProseMirror">Hidden draft</div><button type="submit" aria-label="Send" disabled></button></form></section><form><div contenteditable="true" id="live-input" class="ProseMirror"><p><br></p></div><button disabled type="button" data-testid="send-button">Send</button></form>',
           { headers: { "Content-Type": "text/html" } },
         ),
     );
@@ -26,7 +26,7 @@ app
     await win.loadURL("https://chatgpt.com/c/mock");
     const js = (s) => win.webContents.executeJavaScript(s);
     await js(`window.chrome={runtime:{id:"fixture",onMessage:{addListener(fn){window.receive=fn}}}}
-const box=document.querySelector('#prompt-textarea'),button=document.querySelector('button')
+const box=document.querySelector('#live-input'),button=document.querySelector('button[data-testid]')
 window.count=0
 box.oninput=()=>button.disabled=false
 button.onclick=()=>{count++;const turn=document.createElement("article");turn.dataset.messageAuthorRole="user";turn.innerText=box.innerText;document.body.append(turn);box.replaceChildren();button.dataset.testid="stop-button"};void 0`);
@@ -49,6 +49,12 @@ button.onclick=()=>{count++;const turn=document.createElement("article");turn.da
     const first = await run(),
       second = await run();
     console.log(first, second);
+    if (
+      (await js(
+        "document.querySelector('section .ProseMirror').textContent",
+      )) !== "Hidden draft"
+    )
+      throw Error("Hidden draft modified");
     if (
       !first.sent ||
       !first.generating ||

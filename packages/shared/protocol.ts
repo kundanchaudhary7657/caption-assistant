@@ -44,6 +44,9 @@ export const inbound = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("result"),
+    recovery: z
+      .object({ tab: time, proof: z.string().regex(/^[a-f0-9]{64}$/) })
+      .optional(),
     sent: z.boolean().optional(),
     generating: z.boolean().optional(),
     id,
@@ -56,6 +59,12 @@ export const send = z.object({
   message: z.string().max(100000),
 });
 export { url } from "./connection";
+export function turnProof(id: string, path: string, text: string) {
+  return sign(
+    id,
+    path + "\n" + text.replace(/[\s\u200b\u200c\u200d\ufeff]+/g, ""),
+  );
+}
 export async function sign(secret: string, data: string) {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(

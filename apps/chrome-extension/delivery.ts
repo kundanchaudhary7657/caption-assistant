@@ -1,8 +1,13 @@
 ﻿import { debug } from "../../packages/shared/connection";
 import { candidates, choose, conversation, type Choice } from "./targets";
-import { sign } from "../../packages/shared/protocol";
+import { sign, turnProof } from "../../packages/shared/protocol";
 type Request = { id: string; message: string };
-type Result = { error?: string; sent?: boolean; generating?: boolean };
+type Result = {
+  recovery?: { tab: number; proof: string };
+  error?: string;
+  sent?: boolean;
+  generating?: boolean;
+};
 const fail = (error: string) => ({ error });
 async function probe(tab: number) {
   const check = () =>
@@ -22,7 +27,7 @@ async function probe(tab: number) {
 let sending = false;
 export async function deliver(
   data: Request,
-  progress: () => void,
+  progress: (tab: number) => void,
 ): Promise<Result> {
   if (sending) return fail("Send in progress");
   sending = true;
@@ -90,12 +95,8 @@ export async function deliver(
     if (page.path !== selected.path || page.route !== new URL(tab.url).pathname)
       return fail("Conversation changed");
     await session.set({ target: selected });
-    progress();
-    await session.set({
-      previous: hash,
-      tracking: { id: data.id, tab: selected.tab },
-      snapshot: null,
-    });
+    progress(selected.tab);
+    await session.set({ previous: hash });
     dispatched = true;
     const result = await chrome.tabs.sendMessage(
       selected.tab,
@@ -110,7 +111,14 @@ export async function deliver(
     );
     debug(result?.sent === true ? "submission verified" : "submission failed");
     if (result?.sent === true)
-      return { sent: true, generating: result.generating === true };
+      return {
+        sent: true,
+        generating: result.generating === true,
+        recovery: {
+          tab: selected.tab,
+          proof: await turnProof(data.id, selected.path, data.message),
+        },
+      };
     if (!result?.error)
       return fail("Submission unconfirmed. Check chat before retrying");
     if (!/unconfirmed|interaction failed|Duplicate/.test(result.error))

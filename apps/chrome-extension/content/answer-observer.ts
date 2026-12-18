@@ -9,22 +9,56 @@ const ignored =
   'button,svg,script,style,nav,footer,[aria-hidden="true"],[hidden],[role="toolbar"],[data-testid*="thinking"],[data-testid*="reasoning"],[data-testid*="actions"],[data-testid*="citation"]';
 const normalize = (s: string) =>
   s.replace(/[\s\u200b\u200c\u200d\ufeff]+/g, "");
+// ChatGPT can keep a second composer behind a hidden layout container.
+export function rendered(el: HTMLElement) {
+  const doc = el.ownerDocument;
+  if (!el.isConnected) return false;
+  if (doc.documentElement.getClientRects().length) {
+    const box = el.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0) return true;
+    if (doc.defaultView!.getComputedStyle(el).display !== "contents")
+      return false;
+  }
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (doc.defaultView!.getComputedStyle(node).display === "none")
+      return false;
+  }
+  return true;
+}
 export function userNodes(doc: Document) {
   return Array.from(doc.querySelectorAll<HTMLElement>(users)).filter(
-    (n) => !n.querySelector(users),
+    (n) => !n.querySelector(users) && rendered(n),
   );
 }
-function matches(n: HTMLElement, prompt: string) {
+export function turnTexts(n: HTMLElement) {
+  const content = n.cloneNode(true) as HTMLElement;
+  content.querySelectorAll(ignored).forEach((el) => el.remove());
   return [
+    content,
+    ...(Array.from(content.children).filter(
+      (el) => el.tagName === "DIV" || el.tagName === "P",
+    ) as HTMLElement[]),
     n,
     ...Array.from(
       n.querySelectorAll<HTMLElement>(
         '.whitespace-pre-wrap,[data-message-content],[dir="auto"]',
       ),
     ),
-  ].some((el) =>
-    [el.innerText, el.textContent].some((s) => s && normalize(s) === prompt),
+  ]
+    .flatMap((el) => [el.innerText, el.textContent])
+    .filter((s): s is string => !!s);
+}
+function turnKey(n?: HTMLElement) {
+  return (
+    n
+      ?.closest("[data-accepted-prompt-id]")
+      ?.getAttribute("data-accepted-prompt-id") ||
+    n?.closest("[data-message-id]")?.getAttribute("data-message-id") ||
+    ""
   );
+}
+function matches(n: HTMLElement, prompt: string) {
+  return turnTexts(n).some((s) => normalize(s) === prompt);
 }
 function blockText(el: HTMLElement): string {
   if (el.tagName === "BR") return "\n";
@@ -62,12 +96,16 @@ export function observeSubmission(
   publish: (s: Snapshot) => void,
   trace: Trace = () => {},
   initial?: HTMLElement,
+  onStop?: () => void,
 ) {
   const w = doc.defaultView!,
     prompt = normalize(question);
   const previous = initial
     ? []
     : userNodes(doc).filter((n) => matches(n, prompt));
+  const keys = new Set(userNodes(doc).map(turnKey).filter(Boolean));
+  let anchorKey = turnKey(initial),
+    mismatch = false;
   let lastCount = -1;
   let anchor = initial,
     latest = "",
@@ -87,12 +125,14 @@ export function observeSubmission(
     }
     schedule();
   });
-  const ttl = w.setTimeout(stop, 30 * 60 * 1000);
+  // Stop on a new turn or navigation. No fixed time limit for a streaming reply.
   function stop() {
+    if (stopped) return;
     stopped = true;
+    w.clearInterval(watchdog);
+    onStop?.();
     observer.disconnect();
     w.clearTimeout(timer);
-    w.clearTimeout(ttl);
   }
   function schedule() {
     if (!timer && !stopped) timer = w.setTimeout(sample, 100);
@@ -113,27 +153,39 @@ export function observeSubmission(
     const user = current.at(-1);
     if (!user) return;
     if (!anchor) {
+      const key = turnKey(user);
+      if (!matches(user, prompt)) {
+        if (!mismatch) {
+          trace("dom.match_pending", user.textContent?.length);
+          mismatch = true;
+        }
+        return;
+      }
+      if (key && keys.has(key)) return;
       if (
-        previous.includes(user) ||
-        !matches(user, prompt) ||
-        (previous.length &&
-          current.filter((n) => matches(n, prompt)).length <= previous.length)
+        !key &&
+        (previous.includes(user) ||
+          (previous.length &&
+            current.filter((n) => matches(n, prompt)).length <=
+              previous.length))
       )
         return;
+      anchorKey = key;
       anchor = user;
       trace("dom.question");
-    } else if (user !== anchor) {
-      if (anchor.isConnected) {
+    } else if (user !== anchor || (anchorKey && turnKey(user) !== anchorKey)) {
+      if (
+        (anchorKey && turnKey(user) && turnKey(user) !== anchorKey) ||
+        (anchor.isConnected && (!anchorKey || turnKey(user) !== anchorKey))
+      ) {
         trace("dom.next_turn");
         return stop();
       }
-      if (!matches(user, prompt)) {
-        trace("dom.next_turn");
-        return stop();
-      }
+      if (!matches(user, prompt)) return; // A virtualized transcript can temporarily show an older turn.
       trace("dom.question_remounted");
       anchor = user;
     }
+    if (!matches(user, prompt)) return;
     const busy = !!doc.querySelector(
       '[data-testid="stop-button"],[aria-label*="Stop generating" i],[aria-label="Stop streaming" i],.result-streaming,[data-is-streaming="true"]',
     );
@@ -144,7 +196,10 @@ export function observeSubmission(
     const following = Array.from(
       doc.querySelectorAll<HTMLElement>(assistants),
     ).filter(
-      (n) => !!(user.compareDocumentPosition(n) & 4) && !n.closest(ignored),
+      (n) =>
+        !!(user.compareDocumentPosition(n) & 4) &&
+        !n.closest(ignored) &&
+        rendered(n),
     );
     let node = following.at(-1);
     if (!node) {
@@ -196,7 +251,10 @@ export function observeSubmission(
       : direct
         ? blockText(node)
         : "";
-    const text = raw.replace(/\r\n?/g, "\n");
+    const text = raw
+      .replace(/\r\n?/g, "\n")
+      .replace(/\t/g, "    ")
+      .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "");
     if (!text.trim() || text === latest) return;
     if (
       !legacyMiss &&
@@ -214,7 +272,11 @@ export function observeSubmission(
     trace("dom.snapshot", text.length);
     publish({ id, response: stable, seq: ++seq, text });
   }
-  observer.observe(doc.body, {
+  const watchdog = w.setInterval(() => {
+    sample();
+    if (!stopped) trace(anchor ? "dom.watching" : "dom.waiting", seq);
+  }, 10000);
+  observer.observe(doc, {
     subtree: true,
     characterData: true,
     childList: true,

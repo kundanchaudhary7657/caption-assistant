@@ -15,7 +15,9 @@ export function listen(
   notify: (data: object) => void,
   port = defaultPort,
   writer?: {
-    begin(id: string): void;
+    begin(id: string, recovery?: { tab: number; proof: string }): void;
+    health?(): object;
+    resumeInfo?(): object | undefined;
     receive(
       s: import("../../../packages/transcript-engine/answer").Snapshot,
     ): void;
@@ -34,6 +36,11 @@ export function listen(
     meetTabs: number | null = null,
     scripts: number | null = null,
     bindError: string | null = null;
+  let observer = "unknown",
+    observerAt = 0,
+    observerSession = "",
+    snapshotAt = 0,
+    workerSeq = 0;
   const http = createServer((req, res) => {
     if (
       req.method !== "GET" ||
@@ -66,6 +73,14 @@ export function listen(
         forwarded,
         lastCaptionAt,
         lastStatusAt,
+        answer: {
+          ...writer?.health?.(),
+          observer,
+          observerSession,
+          observerAt,
+          snapshotAt,
+          workerSeq,
+        },
         answerTrace: answerDiagnostics(),
       }),
     );
@@ -170,6 +185,7 @@ export function listen(
           ws.send(
             JSON.stringify({
               kind: "welcome",
+              resume: writer?.resumeInfo?.(),
               confirm: await sign(key, "ready" + nonce),
             }),
           );
@@ -179,6 +195,18 @@ export function listen(
         if (client !== ws) return;
         const m = inbound.parse(JSON.parse(data));
         if (m.kind === "trace") {
+          if (m.stage === "dom.armed" || !observerSession) {
+            observerSession = m.id;
+            snapshotAt = workerSeq = 0;
+          }
+          if (m.id === observerSession || !observerSession) {
+            if (m.stage.startsWith("dom.")) {
+              observer = m.stage;
+              observerAt = Date.now();
+            }
+            if (m.stage === "dom.snapshot") snapshotAt = Date.now();
+            if (m.stage === "worker.forwarded") workerSeq = m.value ?? 0;
+          }
           trace(m.stage, m.value);
           return;
         }
@@ -216,7 +244,8 @@ export function listen(
         } else if (m.id === pending?.id) {
           if (m.kind === "result")
             trace(m.sent ? "electron.verified" : "electron.unconfirmed");
-          if (m.kind === "result" && m.sent === true) writer?.begin(m.id);
+          if (m.kind === "result" && m.sent === true)
+            writer?.begin(m.id, m.recovery);
           if (m.kind === "sending") notify({ progress: "Sending question..." });
           else
             pending.resolve(

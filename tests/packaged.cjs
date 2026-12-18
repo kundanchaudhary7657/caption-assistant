@@ -36,7 +36,7 @@ async function launch() {
 async function connected() {
   for (let i = 0; i < 80; i++) {
     const h = await health();
-    if (h.authenticated && h.extensionVersion === "1.3.4") return h;
+    if (h.authenticated && h.extensionVersion === "1.3.9") return h;
     await delay(250);
   }
   console.log(await health());
@@ -124,7 +124,7 @@ async function test() {
     .waitFor({ timeout: 6000 });
   assert.equal(await overlay.locator("article").count(), 1);
   console.log("restart and replay passed");
-  assert.equal((await health()).extensionVersion, "1.3.4");
+  assert.equal((await health()).extensionVersion, "1.3.9");
   await overlay.getByRole("button", { name: "Send to ChatGPT" }).click();
   await overlay
     .locator("output")
@@ -138,7 +138,7 @@ async function test() {
   assert.equal(chat.url(), "https://chatgpt.com/c/fixture");
   console.log("one verified synthetic ChatGPT submission");
   const followup = "Can you explain your recent project? What was the outcome?";
-  async function secondSend() {
+  async function secondSend(whileBusy) {
     const button = overlay.getByRole("button", { name: "Send to ChatGPT" });
     await button.click();
     await overlay
@@ -154,6 +154,7 @@ async function test() {
       .locator("output")
       .filter({ hasText: "ChatGPT is generating" })
       .waitFor({ timeout: 5000 });
+    if (whileBusy) await whileBusy();
     await chat.locator("button").evaluate((b) => {
       b.dataset.testid = "send-button";
       b.disabled = true;
@@ -169,9 +170,88 @@ async function test() {
     );
     console.log("No duplicate, busy retry, incremental second Send passed");
   }
+  async function restartDuringAnswer() {
+    // Kill neither the browser nor the document. The same verified turn must resume.
+    await delay(500);
+    await app.close();
+    app = undefined;
+    await chat
+      .locator(".markdown")
+      .last()
+      .evaluate((el) => el.append(" Continued."));
+    await delay(350);
+    overlay = await launch();
+    await connected();
+  }
+  async function reloadExtension() {
+    const worker = context
+      .serviceWorkers()
+      .find((w) => w.url().startsWith("chrome-extension://"));
+    assert.ok(worker);
+    const before = (await health()).authSuccesses;
+    const reloadedAt = Date.now();
+    context.on("serviceworker", () => console.log("Reloaded worker started"));
+    const management = await context.newPage();
+    await management.goto("chrome://extensions/");
+    const mode = management.locator("#devMode");
+    if (
+      (await mode.getAttribute("aria-pressed")) !== "true" &&
+      !(await mode.evaluate((el) => el.checked))
+    )
+      await mode.click();
+    const card = management
+      .locator("extensions-item")
+      .filter({ hasText: "Caption Assistant" });
+    await card.locator("#dev-reload-button").click({ timeout: 5000 });
+    await management.close();
+    for (let i = 0; i < 100; i++) {
+      const h = await health();
+      if (
+        h.authSuccesses > before &&
+        h.answerTrace.some(
+          (e) =>
+            e.stage === "worker.reattached" && Date.parse(e.time) > reloadedAt,
+        )
+      )
+        break;
+      await delay(160);
+    }
+    const h = await health();
+    console.log(
+      "After extension restart",
+      h.authSuccesses,
+      h.authFailures,
+      h.authenticated,
+      context.serviceWorkers().length,
+    );
+    assert.ok(h.authSuccesses > before, "Extension failed to reconnect");
+    assert.ok(
+      h.answerTrace.some(
+        (e) =>
+          e.stage === "worker.reattached" && Date.parse(e.time) > reloadedAt,
+      ),
+      "Missing verified observer reattachment",
+    );
+    if (!process.argv.includes("--swiftbridge")) return;
+    await chat
+      .locator(".markdown")
+      .last()
+      .evaluate((el) => el.append(" Reattached."));
+    assert.equal(await chat.locator("article").count(), 2);
+  }
   if (process.argv.includes("--swiftbridge"))
-    await require("./swiftbridge.cjs")(chat, overlay, dir, secondSend);
-  else await secondSend();
+    await require("./swiftbridge.cjs")(
+      chat,
+      overlay,
+      dir,
+      secondSend,
+      restartDuringAnswer,
+      reloadExtension,
+    );
+  else {
+    await secondSend();
+    if (process.argv.includes("--recovery")) await reloadExtension();
+  }
   await meet.close();
   await overlay
     .getByText("Waiting for captions", { exact: true })

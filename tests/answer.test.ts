@@ -189,6 +189,26 @@ test("live bubble and DIL layout streams partial spans and excludes controls", a
   stream.stop();
   assert.deepEqual(out, ["First", "First sentence.\nNext"]);
 });
+test("long user turns with controls match and editor-incompatible tabs are normalized", async (t) => {
+  const w = new JSDOM("").window;
+  t.after(() => w.close());
+  const q = "question ".repeat(1800);
+  const out: string[] = [];
+  const observer = observeSubmission(
+    w.document,
+    "request",
+    q,
+    () => true,
+    (s) => out.push(s.text),
+  );
+  w.document.body.innerHTML =
+    "<div data-user-message-bubble>" +
+    q +
+    "<button>Show more</button></div><div data-chatgpt-assistant-response><div data-dil-response><pre>A\tB</pre></div></div>";
+  assert.equal(observer.verified(), true);
+  assert.deepEqual(out, ["A    B"]);
+  observer.stop();
+});
 test("observer follows only the new response and stops at the next user turn", async () => {
   const w = new JSDOM(
     '<div data-message-author-role="assistant">old</div><article data-message-author-role="user">new question</article>',
